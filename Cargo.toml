@@ -17,7 +17,7 @@ dioxus = { version = "0.8.0-alpha.1", default-features = false, features = [
 ] }
 fluent = "0.17"
 thiserror = "2.0"
-unic-langid = { version = "0.9", features = ["macros"] }
+unic-langid = { version = "0.9", features = ["macros", "likelysubtags"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 walkdir = "2.5.0"

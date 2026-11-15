@@ -50,6 +50,7 @@ where
 #[derive(Debug, PartialEq)]
 pub enum LocaleResource {
     Static(&'static str),
+    Owned(String),
     #[cfg(not(target_arch = "wasm32"))]
     Path(PathBuf),
 }
@@ -58,6 +59,7 @@ impl LocaleResource {
     pub fn try_to_resource_string(&self) -> Result<String, Error> {
         match self {
             Self::Static(str) => Ok(str.to_string()),
+            Self::Owned(text) => Ok(text.clone()),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Path(path) => std::fs::read_to_string(path)
                 .map_err(|e| Error::LocaleResourcePathReadFailed(e.to_string())),
@@ -76,6 +78,12 @@ impl LocaleResource {
 impl From<&'static str> for LocaleResource {
     fn from(value: &'static str) -> Self {
         Self::Static(value)
+    }
+}
+
+impl From<String> for LocaleResource {
+    fn from(value: String) -> Self {
+        Self::Owned(value)
     }
 }
 
@@ -263,9 +271,29 @@ pub struct I18n {
     locale_resources: Signal<Vec<LocaleResource>>,
     locales: Signal<HashMap<LanguageIdentifier, usize>>,
     active_bundle: Signal<FluentBundle<FluentResource>>,
+    prepared: Signal<Option<crate::prepared::PreparedI18n>>,
 }
 
 impl I18n {
+    pub fn from_prepared(prepared: crate::prepared::PreparedI18n) -> Self {
+        let language = prepared.language.clone();
+        Self {
+            selected_language: Signal::new(language.clone()),
+            fallback_language: Signal::new(None),
+            locale_resources: Signal::new(Vec::new()),
+            locales: Signal::new(HashMap::new()),
+            active_bundle: Signal::new(FluentBundle::new(vec![language])),
+            prepared: Signal::new(Some(prepared)),
+        }
+    }
+
+    /// The caller prepares all resources before publishing a new UI language.
+    pub fn set_prepared(&mut self, prepared: crate::prepared::PreparedI18n) {
+        let language = prepared.language.clone();
+        self.prepared.set(Some(prepared));
+        self.selected_language.set(language);
+    }
+
     pub fn try_new(
         selected_language: LanguageIdentifier,
         fallback_language: Option<LanguageIdentifier>,
@@ -284,6 +312,7 @@ impl I18n {
             locale_resources: Signal::new(locale_resources),
             locales: Signal::new(locales),
             active_bundle: Signal::new(bundle),
+            prepared: Signal::new(None),
         })
     }
 
@@ -310,6 +339,9 @@ impl I18n {
         msg: &str,
         args: Option<&FluentArgs>,
     ) -> Result<String, Error> {
+        if let Some(prepared) = self.prepared.read().as_ref() {
+            return prepared.translate(msg, args);
+        }
         let (message_id, attribute_name) = Self::decompose_identifier(msg)?;
 
         let bundle = self.active_bundle.read();
@@ -382,8 +414,24 @@ impl I18n {
 
     /// Update the selected language.
     pub fn try_set_language(&mut self, id: LanguageIdentifier) -> Result<(), Error> {
-        *self.selected_language.write() = id;
-        self.try_update_active_bundle()
+        if *self.selected_language.peek() == id {
+            return Ok(());
+        }
+        if self.prepared.peek().is_some() {
+            return Err(Error::InvalidLanguageId(format!(
+                "{id}: load resources and use set_prepared"
+            )));
+        }
+        let bundle = try_create_bundle(
+            &id,
+            &self.fallback_language.peek(),
+            &self.locale_resources.peek(),
+            &self.locales.peek(),
+        )?;
+        self.active_bundle.set(bundle);
+        self.prepared.set(None);
+        self.selected_language.set(id);
+        Ok(())
     }
 
     /// Update the selected language.
@@ -436,10 +484,14 @@ fn try_create_bundle(
     locale_resources: &[LocaleResource],
     locales: &HashMap<LanguageIdentifier, usize>,
 ) -> Result<FluentBundle<FluentResource>, Error> {
-    let add_resource = move |bundle: &mut FluentBundle<FluentResource>,
-                             langid: &LanguageIdentifier,
-                             locale_resources: &[LocaleResource]| {
+    let mut seen = std::collections::HashSet::new();
+    let mut add_resource = move |bundle: &mut FluentBundle<FluentResource>,
+                                 langid: &LanguageIdentifier,
+                                 locale_resources: &[LocaleResource]| {
         if let Some(&i) = locales.get(langid) {
+            if !seen.insert(i) {
+                return Ok(());
+            }
             let resource = &locale_resources[i];
             let resource =
                 FluentResource::try_new(resource.try_to_resource_string()?).map_err(|e| {
@@ -646,9 +698,11 @@ mod test {
             let expected_filename = format!("{root_path_str}/{l}.ftl");
             let id = LanguageIdentifier::from_bytes(l.as_bytes()).unwrap();
             assert!(config.locales.get(&id).is_some());
-            assert!(config
-                .locale_resources
-                .contains(&LocaleResource::Path(PathBuf::from(expected_filename))));
+            assert!(
+                config
+                    .locale_resources
+                    .contains(&LocaleResource::Path(PathBuf::from(expected_filename)))
+            );
         });
     }
 
@@ -671,9 +725,11 @@ mod test {
         assert!(config.locales.get(&langid!("fb-FB")).is_some());
 
         assert_eq!(config.locale_resources.len(), 1);
-        assert!(config
-            .locale_resources
-            .contains(&LocaleResource::Path(pathbuf)));
+        assert!(
+            config
+                .locale_resources
+                .contains(&LocaleResource::Path(pathbuf))
+        );
     }
 
     #[test]
