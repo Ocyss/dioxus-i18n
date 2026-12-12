@@ -4,7 +4,7 @@
 // here. This hook isn't intended for reuse.
 //
 
-use dioxus::{dioxus_core::NoOpMutations, prelude::*};
+use dioxus::{dioxus_vdom::NoOpMutations, prelude::*};
 use futures::FutureExt;
 
 use std::{cell::RefCell, fmt::Debug, rc::Rc};
